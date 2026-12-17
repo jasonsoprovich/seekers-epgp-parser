@@ -367,6 +367,10 @@ type BidEntry struct {
 	Tier          string `json:"tier"`
 	OccurredAt    string `json:"occurredAt"`
 	IsWinner      bool   `json:"isWinner"`
+	// The bidder sent "cancel my bid" (the review table's "cancel requested"
+	// row). The site records it as cancelled, not lost, so Bids History
+	// doesn't show it as a passed-over bid. Never true on a winner.
+	Cancelled bool `json:"cancelled,omitempty"`
 }
 
 type BidsRequest struct {
@@ -379,6 +383,10 @@ type BidsRequest struct {
 	// Set true to record even when the site flags this item as a likely
 	// duplicate of an already-recorded round (see SubmitBidsChecked).
 	ConfirmDuplicate bool `json:"confirmDuplicate,omitempty"`
+	// Set true to record even though a losing bid outranks a winner (a higher
+	// tier, or the same tier at a higher priority) — the officer saw the
+	// warning and the pick is intended.
+	ConfirmPriorityOverride bool `json:"confirmPriorityOverride,omitempty"`
 	// The round's own immutable id (app.go's BidRound.RoundID, remediation
 	// plan Phase 3 task 3.1) — empty for a manual round or an app build
 	// that predates this field. Lets the site recognize a retry of THIS
@@ -399,6 +407,11 @@ type BidsResponse struct {
 	// and offers a "Record anyway" that resends with ConfirmDuplicate.
 	Duplicate        bool   `json:"duplicate,omitempty"`
 	DuplicateMessage string `json:"duplicateMessage,omitempty"`
+	// Set alongside Duplicate when the 409 was the site's winner check (a
+	// losing bid outranks a winner), not a same-item duplicate. Duplicate
+	// stays true so existing "Record anyway" handling still applies;
+	// DuplicateMessage carries the site's explanation.
+	PriorityConflict bool `json:"priorityConflict,omitempty"`
 	// True when the site recognized SubmissionID as an already-recorded
 	// round and handed back that original result instead of writing
 	// anything new — a successful retry, not a fresh submission. GP was
@@ -430,10 +443,14 @@ func (c *Client) SubmitBidsChecked(ctx context.Context, req BidsRequest) (BidsRe
 	}
 
 	if resp.StatusCode == http.StatusConflict {
-		var apiErr apiError
-		_ = json.Unmarshal(respBody, &apiErr)
+		var conflict struct {
+			Error             string            `json:"error"`
+			PriorityConflicts []json.RawMessage `json:"priorityConflicts"`
+		}
+		_ = json.Unmarshal(respBody, &conflict)
 		out.Duplicate = true
-		out.DuplicateMessage = apiErr.Error
+		out.DuplicateMessage = conflict.Error
+		out.PriorityConflict = len(conflict.PriorityConflicts) > 0
 		return out, nil
 	}
 	if resp.StatusCode >= 300 {

@@ -658,8 +658,8 @@ export function SubmitBankSync(): $CancellablePromise<$models.BankSyncResult> {
  * the officer's pick) — 0 when unknown, in which case the site falls back to
  * looking the name up.
  */
-export function SubmitBids(itemName: string, roundID: string, itemID: number, entries: officerapi$0.BidEntry[] | null, confirmDuplicate: boolean): $CancellablePromise<officerapi$0.BidsResponse> {
-    return $Call.ByID(3424067681, itemName, roundID, itemID, entries, confirmDuplicate);
+export function SubmitBids(itemName: string, roundID: string, itemID: number, entries: officerapi$0.BidEntry[] | null, confirmDuplicate: boolean, confirmPriorityOverride: boolean): $CancellablePromise<officerapi$0.BidsResponse> {
+    return $Call.ByID(3424067681, itemName, roundID, itemID, entries, confirmDuplicate, confirmPriorityOverride);
 }
 
 /**

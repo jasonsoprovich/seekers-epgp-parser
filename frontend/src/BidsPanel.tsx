@@ -163,6 +163,9 @@ export function BidsPanel() {
   const [submitResult, setSubmitResult] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [tieWarning, setTieWarning] = useState<string | null>(null);
+  // Rows Determine Winner couldn't rank (tier needs a pick, or no priority) —
+  // they were left out of the auto-pick, so the officer must know.
+  const [skipWarning, setSkipWarning] = useState<string | null>(null);
   const [winnerCount, setWinnerCount] = useState(1);
   // Rows an officer may pick by hand: only the tied rows at the winner
   // cutoff, or every active row when priorities couldn't be compared at all
@@ -197,6 +200,9 @@ export function BidsPanel() {
   // Set when Submit came back as a soft duplicate (409) — drives the
   // "Record anyway" prompt.
   const [dupPrompt, setDupPrompt] = useState<string | null>(null);
+  // True when that 409 was the site's winner check (a losing bid outranks the
+  // winner), not a same-item duplicate — changes the prompt's wording.
+  const [dupIsPriority, setDupIsPriority] = useState(false);
   const roster = useRoster();
 
   // Recomputed on every row/roster change — see supersededRowIndices. Used
@@ -253,6 +259,7 @@ export function BidsPanel() {
   useEffect(() => {
     if (phase !== "review") {
       autoPickedRef.current = false;
+      lastPickInputsRef.current = null;
       return;
     }
     if (manualRound || autoPickedRef.current || rows.length === 0) return;
@@ -262,6 +269,27 @@ export function BidsPanel() {
     // when it runs (after this render commits).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, manualRound, rows.length]);
+
+  // Everything Determine Winner ranks on: who, which tier, cancel state, and
+  // which rows are superseded. Winner flags are deliberately left out, so a
+  // hand Pick doesn't trigger a re-pick.
+  const pickInputs = useMemo(
+    () => rows.map((r, i) => `${r.rowKey}:${r.characterName.trim().toLowerCase()}|${r.tier}|${r.cancelRequested ? 1 : 0}|${supersededSet.has(i) ? 1 : 0}`).join(","),
+    [rows, supersededSet],
+  );
+  const lastPickInputsRef = useRef<string | null>(null);
+
+  // 2026-12-16 safety net: once the auto-pick has run, any edit that changes
+  // what it ranks on (a tier picked for a "needs review" row, a resolved
+  // name, a removed or added row) re-runs it. The pick used to stay as it
+  // was, so fixing a row the auto-pick had skipped could leave the wrong
+  // winner checked. Manual rounds are hand-picked, so they're left alone.
+  useEffect(() => {
+    if (phase !== "review" || manualRound || !autoPickedRef.current) return;
+    if (lastPickInputsRef.current === null || lastPickInputsRef.current === pickInputs) return;
+    void determineWinner(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickInputs]);
 
   // Feed the close-confirmation guard (LT-24): a round that's live or in
   // review is work that hasn't hit the site yet.
@@ -308,6 +336,8 @@ export function BidsPanel() {
         setSubmitResult(null);
         setDupPrompt(null);
         setTieWarning(null);
+    setSkipWarning(null);
+        setSkipWarning(null);
         setGratsCopied(false);
         setManualRound(false);
         setPendingAnnouncement(null);
@@ -366,6 +396,7 @@ export function BidsPanel() {
     setSubmitResult(null);
     setDupPrompt(null);
     setTieWarning(null);
+    setSkipWarning(null);
     setGratsCopied(false);
     setManualRound(false);
     setWinnerCount(1);
@@ -464,6 +495,7 @@ export function BidsPanel() {
     setError(null);
     setSubmitResult(null);
     setTieWarning(null);
+    setSkipWarning(null);
     setWinnerCount(1);
     setPickable(null);
     setPendingAnnouncement(null);
@@ -498,6 +530,7 @@ export function BidsPanel() {
     setSubmitResult(null);
     setDupPrompt(null);
     setTieWarning(null);
+    setSkipWarning(null);
     setGratsCopied(false);
     setWinnerCount(1);
     setPickable(null);
@@ -542,6 +575,7 @@ export function BidsPanel() {
     setItemChoice(null);
     setItemName("");
     setTieWarning(null);
+    setSkipWarning(null);
     setGratsCopied(false);
     setManualRound(false);
     setDupPrompt(null);
@@ -649,6 +683,7 @@ export function BidsPanel() {
   // regardless of table position.
   function addManualRow() {
     setTieWarning(null);
+    setSkipWarning(null);
     setGratsCopied(false);
     setRows((prev) => [newManualRow(), ...prev]);
   }
@@ -682,6 +717,7 @@ export function BidsPanel() {
     }
     setError(null);
     setTieWarning(null);
+    setSkipWarning(null);
     setGratsCopied(false);
     setRows((prev) => prev.map((r, i) => (i === index ? { ...r, winner: !r.winner } : r)));
   }
@@ -694,8 +730,10 @@ export function BidsPanel() {
   // hand (checking the boxes directly), not something to guess at.
   const [determining, setDetermining] = useState(false);
 
-  async function determineWinner() {
+  async function determineWinner(afterEdit = false) {
+    lastPickInputsRef.current = pickInputs;
     setTieWarning(null);
+    setSkipWarning(null);
     setGratsCopied(false);
     // Pull a fresh roster first: if another officer finalized an item
     // seconds ago, the winner's GP is already charged and their priority
@@ -719,6 +757,21 @@ export function BidsPanel() {
         // decides whether it stands (and can still check its box by hand).
         !supersededSet.has(e.i) && !e.r.cancelRequested && e.rank !== undefined && e.priority !== null,
       );
+
+    // Rows that are still live bids but couldn't be ranked — say so, instead
+    // of silently picking among the rest.
+    const skipped = rows
+      .map((r, i) => ({ r, i }))
+      .filter(({ r, i }) => !supersededSet.has(i) && !r.cancelRequested)
+      .filter(({ r }) => TIER_RANK[r.tier] === undefined || resolvePriority(r.characterName).priorityRating === null)
+      .map(({ r }) =>
+        TIER_RANK[r.tier] === undefined ? `${r.characterName || "(unnamed row)"} (pick a tier)` : `${r.characterName} (no priority — check the name)`,
+      );
+    if (skipped.length > 0) {
+      setSkipWarning(`Left out of the winner pick: ${skipped.join(", ")}. Fix the row and the winner is re-checked automatically.`);
+    } else if (afterEdit) {
+      setSkipWarning(null);
+    }
 
     if (eligible.length === 0) {
       setTieWarning("No active row has both a resolved tier and a known priority to compare — pick a tier for each row and check the roster loaded. You can Pick a winner by hand below.");
@@ -798,6 +851,37 @@ export function BidsPanel() {
     setGratsCopied(true);
   }
 
+  // Non-cancelled losing bids that outrank a checked winner: a higher tier,
+  // or the same tier at a higher priority. Mirrors the site's own check
+  // (finalizeBidRound) so the officer sees it before Submit, not after.
+  // A loser on the winner's own account (alt + main both bid) doesn't count.
+  function priorityConflicts(): string[] {
+    const active = rows.filter((_, i) => !supersededSet.has(i));
+    const account = (name: string) => (roster.resolve(name).mainCharacterName ?? name).toLowerCase();
+    const won = active.filter((r) => r.winner);
+    const wonAccounts = new Set(won.map((w) => account(w.characterName)));
+    const out: string[] = [];
+    for (const l of active) {
+      if (l.winner || l.cancelRequested || wonAccounts.has(account(l.characterName))) continue;
+      const lr = TIER_RANK[l.tier];
+      if (lr === undefined) continue;
+      const lp = roster.resolve(l.characterName).priorityRating;
+      const beaten = won.find((w) => {
+        const wr = TIER_RANK[w.tier];
+        if (wr === undefined) return false;
+        const wp = roster.resolve(w.characterName).priorityRating;
+        return lr > wr || (lr === wr && lp !== null && wp !== null && lp > wp);
+      });
+      if (beaten) {
+        const fmt = (p: number | null) => (p === null ? "no priority" : p.toFixed(4));
+        out.push(
+          `${l.characterName} (${l.tier}, ${fmt(lp)}) outranks ${beaten.characterName} (${beaten.tier}, ${fmt(roster.resolve(beaten.characterName).priorityRating)})`,
+        );
+      }
+    }
+    return out;
+  }
+
   // Same client-side checks onSubmit runs, pulled out so "Submit to site"
   // can validate before popping the confirm dialog rather than after.
   function validateForSubmit(): string | null {
@@ -830,7 +914,7 @@ export function BidsPanel() {
     setSubmitConfirmOpen(true);
   }
 
-  async function onSubmit(confirmDuplicate = false) {
+  async function onSubmit(confirmDuplicate = false, confirmPriorityOverride = false) {
     if (rows.length === 0) return;
     // Same checks the confirm dialog ran (including the winner-count and
     // cancelled-bid rules) — "Record anyway" must not be a way around them.
@@ -848,14 +932,25 @@ export function BidsPanel() {
     setError(null);
     if (!confirmDuplicate) setDupPrompt(null);
     try {
-      const entries = activeRows.map((r) => ({ characterName: r.characterName, tier: r.tier, occurredAt: r.occurredAt, isWinner: r.winner }));
-      const result = await SubmitBids(capturedItem, capturedRoundId, itemChoice?.itemId ?? 0, entries, confirmDuplicate);
+      // A "cancel requested" row is sent as cancelled (2026-12-16): the site
+      // records it as Cancelled, not Lost, so Bids History doesn't show it
+      // as a passed-over bid. validateForSubmit already blocks a cancelled
+      // winner.
+      const entries = activeRows.map((r) => ({
+        characterName: r.characterName,
+        tier: r.tier,
+        occurredAt: r.occurredAt,
+        isWinner: r.winner,
+        cancelled: !!r.cancelRequested && !r.winner,
+      }));
+      const result = await SubmitBids(capturedItem, capturedRoundId, itemChoice?.itemId ?? 0, entries, confirmDuplicate, confirmPriorityOverride);
       // Site rejected it as a likely double-click of a same-item finalize
       // within 12h. Not an error — offer "Record anyway" (a boss really can
       // drop the same item twice a night). Close the confirm dialog so the
       // "Record anyway" banner is what's on screen.
       if (result.duplicate) {
         setSubmitConfirmOpen(false);
+        setDupIsPriority(!!result.priorityConflict);
         setDupPrompt(result.duplicateMessage || `"${capturedItem}" was already recorded recently.`);
         return;
       }
@@ -877,9 +972,10 @@ export function BidsPanel() {
       if (invalidTiers.length > 0) notes.push(`invalid tier: ${invalidTiers.join(", ")}`);
       const supersededCount = rows.length - activeRows.length;
       if (supersededCount > 0) notes.push(`${supersededCount} superseded bid(s) not sent`);
-      const lostCount = result.inserted - activeWinners.length;
+      const cancelledCount = entries.filter((e) => e.cancelled).length;
+      const lostCount = result.inserted - activeWinners.length - cancelledCount;
       setSubmitResult(
-        `Recorded ${result.inserted} bid(s) on ${capturedItem} — ${activeWinners.length} won (GP charged), ${lostCount} lost (no GP charge).${notes.length > 0 ? " — " + notes.join("; ") : ""}${gratsNote}`,
+        `Recorded ${result.inserted} bid(s) on ${capturedItem} — ${activeWinners.length} won (GP charged), ${lostCount} lost (no GP charge)${cancelledCount > 0 ? `, ${cancelledCount} cancelled` : ""}.${notes.length > 0 ? " — " + notes.join("; ") : ""}${gratsNote}`,
       );
       if (result.inserted > 0) setKnownItems((prev) => (prev.includes(capturedItem) ? prev : [...prev, capturedItem].sort()));
       resetToIdle();
@@ -907,6 +1003,10 @@ export function BidsPanel() {
   }
 
   const winners = rows.filter((r, i) => r.winner && !supersededSet.has(i));
+  const submitConflicts = submitConfirmOpen ? priorityConflicts() : [];
+  const submitCancelled = submitConfirmOpen
+    ? rows.filter((r, i) => !supersededSet.has(i) && r.cancelRequested && !r.winner).map((r) => r.characterName)
+    : [];
   const startedLabel = roundStartedAt ? new Date(roundStartedAt).toLocaleTimeString() : "";
 
   return (
@@ -920,10 +1020,11 @@ export function BidsPanel() {
 
       {error && <div className="error">{error}</div>}
       {tieWarning && <div className="warning">{tieWarning}</div>}
+      {skipWarning && phase === "review" && <div className="warning">{skipWarning}</div>}
       {submitResult && <div className="success">{submitResult}</div>}
       {dupPrompt && (
         <div className="warning" style={{ display: "flex", alignItems: "center", gap: 12, justifyContent: "space-between" }}>
-          <span>{dupPrompt} If this item genuinely dropped again, record it anyway.</span>
+          <span>{dupIsPriority ? dupPrompt : `${dupPrompt} If this item genuinely dropped again, record it anyway.`}</span>
           <span style={{ display: "flex", gap: 8, flexShrink: 0 }}>
             <button className="primary" onClick={() => void onSubmit(true)} disabled={submitting}>
               {submitting ? "Recording…" : "Record anyway"}
@@ -1291,10 +1392,10 @@ export function BidsPanel() {
       <ConfirmDialog
         open={submitConfirmOpen}
         title="Submit this round to the site?"
-        confirmLabel="Submit & charge GP"
+        confirmLabel={submitConflicts.length > 0 ? "Submit anyway" : "Submit & charge GP"}
         busy={submitting}
         onCancel={() => setSubmitConfirmOpen(false)}
-        onConfirm={() => void onSubmit()}
+        onConfirm={() => void onSubmit(false, submitConflicts.length > 0)}
         body={
           <>
             <p style={{ margin: "0 0 8px" }}>
@@ -1304,6 +1405,17 @@ export function BidsPanel() {
               Winner{winners.length > 1 ? "s" : ""} (GP charged):{" "}
               <strong>{winners.map((r) => r.characterName).join(", ") || "—"}</strong>
             </p>
+            {submitCancelled.length > 0 && (
+              <p style={{ margin: "0 0 8px" }}>
+                Recorded as cancelled (no GP, not counted): <strong>{submitCancelled.join(", ")}</strong>
+              </p>
+            )}
+            {submitConflicts.length > 0 && (
+              <div className="warning" style={{ margin: "0 0 8px" }}>
+                <strong>Check the winner.</strong> {submitConflicts.join("; ")}. If that bidder cancelled, Remove or fix their row; submit
+                anyway only if this pick is intended.
+              </div>
+            )}
             <p style={{ margin: 0, color: "#9ca3af" }}>
               This updates the live-bids board, writes the ledger rows, and copies the grats line to your clipboard.
             </p>

@@ -100,6 +100,13 @@ export interface BidEntry {
     "tier": string;
     "occurredAt": string;
     "isWinner": boolean;
+
+    /**
+     * The bidder sent "cancel my bid" (the review table's "cancel requested"
+     * row). The site records it as cancelled, not lost, so Bids History
+     * doesn't show it as a passed-over bid. Never true on a winner.
+     */
+    "cancelled"?: boolean;
 }
 
 export interface BidsResponse {
@@ -115,6 +122,14 @@ export interface BidsResponse {
      */
     "duplicate"?: boolean;
     "duplicateMessage"?: string;
+
+    /**
+     * Set alongside Duplicate when the 409 was the site's winner check (a
+     * losing bid outranks a winner), not a same-item duplicate. Duplicate
+     * stays true so existing "Record anyway" handling still applies;
+     * DuplicateMessage carries the site's explanation.
+     */
+    "priorityConflict"?: boolean;
 
     /**
      * True when the site recognized SubmissionID as an already-recorded

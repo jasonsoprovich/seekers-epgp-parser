@@ -2364,17 +2364,18 @@ func (a *App) DiscardBidRound() {
 // itemID is the round's chosen copy of the item (BidRound.Item.ItemID, or
 // the officer's pick) — 0 when unknown, in which case the site falls back to
 // looking the name up.
-func (a *App) SubmitBids(itemName string, roundID string, itemID int, entries []officerapi.BidEntry, confirmDuplicate bool) (officerapi.BidsResponse, error) {
+func (a *App) SubmitBids(itemName string, roundID string, itemID int, entries []officerapi.BidEntry, confirmDuplicate bool, confirmPriorityOverride bool) (officerapi.BidsResponse, error) {
 	client, err := a.officerClient()
 	if err != nil {
 		return officerapi.BidsResponse{}, err
 	}
 	resp, err := client.SubmitBidsChecked(a.ctx, officerapi.BidsRequest{
-		ItemName:         itemName,
-		ItemID:           itemID,
-		Entries:          entries,
-		ConfirmDuplicate: confirmDuplicate,
-		SubmissionID:     roundID,
+		ItemName:                itemName,
+		ItemID:                  itemID,
+		Entries:                 entries,
+		ConfirmDuplicate:        confirmDuplicate,
+		ConfirmPriorityOverride: confirmPriorityOverride,
+		SubmissionID:            roundID,
 	})
 	if err == nil && !resp.Duplicate {
 		a.liveBidsMu.Lock()
@@ -2392,6 +2393,11 @@ func (a *App) SubmitBids(itemName string, roundID string, itemID int, entries []
 		// exactly what members should see as the final record.
 		resolveBids := make([]officerapi.ResolveLiveBidEntry, 0, len(entries))
 		for _, e := range entries {
+			// A cancelled bid never competed for the item — leave it off the
+			// resolved card rather than show it as a losing bid.
+			if e.Cancelled {
+				continue
+			}
 			resolveBids = append(resolveBids, officerapi.ResolveLiveBidEntry{
 				CharacterName: e.CharacterName,
 				Tier:          e.Tier,
